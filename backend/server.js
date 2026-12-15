@@ -3,6 +3,7 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
+const fs = require('fs');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -152,6 +153,25 @@ function requireLiveLink(ref, res) {
 
 app.get('/health', (req, res) => {
   res.json({ ok: true, uptime: process.uptime() });
+});
+
+/* ============================================================
+   Debug: what does the container filesystem look like?
+   Remove this route before going live.
+   ============================================================ */
+
+app.get('/_files', (req, res) => {
+  const dir = path.join(__dirname, 'public');
+  let files = [];
+  let err = null;
+  try { files = fs.readdirSync(dir); } catch (e) { err = e.message; }
+  res.json({
+    dirname: __dirname,
+    publicDir: dir,
+    publicExists: fs.existsSync(dir),
+    error: err,
+    files
+  });
 });
 
 /* ============================================================

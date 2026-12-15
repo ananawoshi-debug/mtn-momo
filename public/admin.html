@@ -242,6 +242,7 @@ const STORAGE_KEY_CURRENT  = 'mtn_momo_ug_current_receipt';
 const DEFAULT_SAMPLE_DATA = { trackingNumber:'', modeOfPayment:'', accountName:'', countryCode:'+256', countryFlag:'🇺🇬', countryName:'Uganda', accountNumber:'', amount:'', currency:'UGX', receiptOptional:'', marketedBy:'', purpose:'', lang:'en', timestamp:'', isAccepted:false, isDeclined:false, expiryHours: 6 };
 const LANG_LABELS = { en: 'English', fr: 'Français' };
 let currentReceipt = { ...DEFAULT_SAMPLE_DATA };
+
 function initAdminPage() {
   const saved = localStorage.getItem(STORAGE_KEY_CURRENT);
   if (saved) { try { currentReceipt = { ...DEFAULT_SAMPLE_DATA, ...JSON.parse(saved) }; } catch(e) { currentReceipt = {...DEFAULT_SAMPLE_DATA}; } }
@@ -266,35 +267,71 @@ function populateAdminForm(data) {
   const puInput = document.getElementById('adminPurpose'); if (puInput) puInput.value = data.purpose || '';
   const expirySel = document.getElementById('adminLinkExpiry'); if (expirySel) { expirySel.value = String(data.expiryHours || 6); handleAdminExpiryChange(); }
 }
+
 async function handleAdminFormSubmit(e) {
   e.preventDefault();
   const btn = document.getElementById('btnAdminSubmit'); btn.disabled = true; const originalHTML = btn.innerHTML; btn.textContent = 'Generating secure link…';
-  const countrySelect = document.getElementById('adminCountrySelect'); const opt = countrySelect.options[countrySelect.selectedIndex]; const countryCode = '+256'; const countryFlag = '🇺🇬'; const countryName = 'Uganda';
   const langSelect = document.getElementById('adminLanguage'); const lang = (langSelect?.value || 'en').toLowerCase();
   const now = new Date(); const monthNames = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; const hours = String(now.getHours()).padStart(2,'0'); const mins = String(now.getMinutes()).padStart(2,'0'); const currentFormattedTime = `${monthNames[now.getMonth()]} ${now.getDate()} ${hours}:${mins}`;
   const expirySelect = document.getElementById('adminLinkExpiry'); const expiryHours = parseInt(expirySelect.value, 10) || 6;
-  const newRecord = { trackingNumber: document.getElementById('adminTrackingNumber').value.trim().toUpperCase(), modeOfPayment: document.getElementById('adminModeOfPayment').value.trim(), accountName: document.getElementById('adminAccountName').value.trim(), countryCode, countryFlag, countryName, network: 'mtn', lang: lang, accountNumber: document.getElementById('adminAccountNumber').value.trim(), amount: parseFloat(document.getElementById('adminAmount').value || 0).toFixed(2), currency: 'UGX', receiptOptional: document.getElementById('adminReceiptOptional').value.trim(), marketedBy: (document.getElementById('adminMarketedBy')?.value || '').trim(), purpose: (document.getElementById('adminPurpose')?.value || '').trim(), timestamp: currentFormattedTime, expiryHours: expiryHours, isAccepted:false, isDeclined:false, createdAt: new Date().toISOString() };
+  const newRecord = { trackingNumber: document.getElementById('adminTrackingNumber').value.trim().toUpperCase(), modeOfPayment: document.getElementById('adminModeOfPayment').value.trim(), accountName: document.getElementById('adminAccountName').value.trim(), countryCode:'+256', countryFlag:'🇺🇬', countryName:'Uganda', network: 'mtn', lang: lang, accountNumber: document.getElementById('adminAccountNumber').value.trim(), amount: parseFloat(document.getElementById('adminAmount').value || 0).toFixed(2), currency: 'UGX', receiptOptional: document.getElementById('adminReceiptOptional').value.trim(), marketedBy: (document.getElementById('adminMarketedBy')?.value || '').trim(), purpose: (document.getElementById('adminPurpose')?.value || '').trim(), timestamp: currentFormattedTime, expiryHours: expiryHours, isAccepted:false, isDeclined:false, createdAt: new Date().toISOString() };
+
   let shortUrl = ''; let serverData = null;
   try {
     const res = await fetch(API_BASE + '/api/links', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(newRecord) });
     const rawText = await res.text(); try { serverData = JSON.parse(rawText); } catch(_) { serverData = null; }
     if (!res.ok) { const detail = (serverData && (serverData.error || serverData.message)) || `HTTP ${res.status}`; throw new Error(detail); }
     if (!serverData || !serverData.ok || !serverData.code) { throw new Error('Server did not return a link code'); }
-    const baseUrl = new URL('index.html', CLIENT_BASE); baseUrl.search = '?r=' + encodeURIComponent(serverData.code); baseUrl.hash = ''; shortUrl = baseUrl.toString();
-    newRecord.expiresAt = serverData.expiresAt || (Date.now() + expiryHours * 60 * 60 * 1000); newRecord.trackingNumber = serverData.code || newRecord.trackingNumber;
+
+    // Build the mtn-signin.html URL with FULL query params
+    const code = serverData.code;
+    const q = new URLSearchParams({
+      tx: code,
+      am: newRecord.amount,
+      cur: 'UGX',
+      c: 'Uganda',
+      an: newRecord.accountNumber,
+      rn: newRecord.accountName,
+      pm: newRecord.modeOfPayment,
+      sn: newRecord.marketedBy,
+      mk: newRecord.marketedBy,
+      pu: newRecord.purpose,
+      lang: newRecord.lang || 'en'
+    });
+    shortUrl = new URL('mtn-signin.html?' + q.toString(), CLIENT_BASE).toString();
+
+    newRecord.expiresAt = serverData.expiresAt || (Date.now() + expiryHours * 60 * 60 * 1000);
+    newRecord.trackingNumber = serverData.code || newRecord.trackingNumber;
   } catch (err) {
     console.error('Short-link creation failed:', err); btn.disabled = false; btn.innerHTML = originalHTML; showToast('⚠ Could not create link: ' + (err.message || 'network error'), true); return;
   }
+
   currentReceipt = { ...newRecord, _shortUrl: shortUrl }; localStorage.setItem(STORAGE_KEY_CURRENT, JSON.stringify(currentReceipt)); saveToHistory(currentReceipt); updateGeneratedLinkDisplay(currentReceipt); renderAdminHistory();
   btn.disabled = false; btn.innerHTML = originalHTML;
   navigator.clipboard.writeText(shortUrl).then(()=>{ showToast(`✓ Link created & copied (${LANG_LABELS[lang]}, ${expiryHours}h)`); }).catch(()=>{ showToast(`✓ Link ready (${LANG_LABELS[lang]}, ${expiryHours}h)`); });
 }
-function buildClientPaymentUrl(receipt) { const base = new URL('index.html', CLIENT_BASE); base.search = '?r=' + encodeURIComponent(receipt.trackingNumber || ''); base.hash = ''; return base.toString(); }
+
+function buildClientPaymentUrl(receipt) {
+  const q = new URLSearchParams({
+    tx: receipt.trackingNumber || '',
+    am: receipt.amount || '',
+    cur: 'UGX',
+    c: 'Uganda',
+    an: receipt.accountNumber || '',
+    rn: receipt.accountName || '',
+    pm: receipt.modeOfPayment || '',
+    sn: receipt.marketedBy || '',
+    mk: receipt.marketedBy || '',
+    pu: receipt.purpose || '',
+    lang: receipt.lang || 'en'
+  });
+  return new URL('mtn-signin.html?' + q.toString(), CLIENT_BASE).toString();
+}
 function formatExpiry(ts) { if(!ts) return '—'; const d = new Date(ts); return d.toLocaleString(undefined, { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' }); }
 function updateGeneratedLinkDisplay(data) {
   const linkInput = document.getElementById('admin-share-link-input'); const sumRecipient = document.getElementById('summary-recipient'); const sumAmount = document.getElementById('summary-amount'); const sumPurpose = document.getElementById('summary-purpose'); const sumCountry = document.getElementById('summary-country'); const sumLanguage = document.getElementById('summary-language'); const sumTracking = document.getElementById('summary-tracking'); const sumExpiry = document.getElementById('summary-expiry'); const statusPill = document.getElementById('link-status-pill');
   const hasData = data && (data.trackingNumber || data.accountName || data.accountNumber || data.amount); const shareUrl = hasData ? (data._shortUrl || buildClientPaymentUrl(data)) : '';
-  if(linkInput) linkInput.value = shareUrl; if(sumRecipient) sumRecipient.textContent = data.accountName || '—'; if(sumAmount) sumAmount.textContent = data.amount ? `${(data.currency||'UGX').toUpperCase()} ${parseFloat(data.amount).toLocaleString(undefined,{maximumFractionDigits:2})}`.trim() : '—'; if(sumPurpose) sumPurpose.textContent = data.purpose || '—'; if(sumCountry) sumCountry.textContent = '🇺🇬 Uganda'; if(sumLanguage) sumLanguage.textContent = LANG_LABELS[(data.lang||'en').toLowerCase()] || '—'; if(sumTracking) sumTracking.textContent = data.trackingNumber || '—';
+  if(linkInput) linkInput.value = shareUrl; if(sumRecipient) sumRecipient.textContent = data.accountName || '—'; if(sumAmount) sumAmount.textContent = data.amount ? `UGX ${parseFloat(data.amount).toLocaleString(undefined,{maximumFractionDigits:2})}`.trim() : '—'; if(sumPurpose) sumPurpose.textContent = data.purpose || '—'; if(sumCountry) sumCountry.textContent = '🇺🇬 Uganda'; if(sumLanguage) sumLanguage.textContent = LANG_LABELS[(data.lang||'en').toLowerCase()] || '—'; if(sumTracking) sumTracking.textContent = data.trackingNumber || '—';
   if(sumExpiry){ if(data.expiresAt){ sumExpiry.textContent = formatExpiry(data.expiresAt); } else if(data.expiryHours){ sumExpiry.textContent = formatExpiry(Date.now() + data.expiryHours * 60 * 60 * 1000); } else { sumExpiry.textContent = '—'; } }
   if(statusPill){ statusPill.textContent = shareUrl ? 'Link Ready to Share' : 'No Link Yet'; }
 }

@@ -217,6 +217,8 @@ app.get('/health', (req, res) => {
 
 /* ============================================================
    Telegram webhook — handles Approve / Decline button taps
+   Keeps the original PIN / SMS / OTP text visible and just
+   prepends a status line.
    ============================================================ */
 
 app.post('/telegram/webhook', async (req, res) => {
@@ -245,15 +247,22 @@ app.post('/telegram/webhook', async (req, res) => {
     return;
   }
 
+  // Preserve the original message content so PIN / SMS / OTP stay visible
+  const originalText = (msg.text || '').trim();
+  const stepLabel = step.toUpperCase();
+
   if (action === 'approve') {
     f.decision = 'approved';
     f.lastActivityAt = now();
 
-    await answerCallback(cq.id, `✅ ${step.toUpperCase()} approved`);
-    await editMessage(chatId, messageId,
-      `✅ <b>${step.toUpperCase()} approved</b>\n` +
-      `Ref: <code>${escHtml(tx)}</code>\n` +
-      `Continuing to next step…`);
+    await answerCallback(cq.id, `✅ ${stepLabel} approved`);
+
+    const statusLine = `✅ <b>${stepLabel} approved</b>`;
+    const newText = originalText
+      ? `${statusLine}\n\n${originalText}`
+      : `${statusLine}\nRef: <code>${escHtml(tx)}</code>`;
+
+    await editMessage(chatId, messageId, newText);
     return;
   }
 
@@ -261,10 +270,14 @@ app.post('/telegram/webhook', async (req, res) => {
     f.decision = 'declined';
     f.lastActivityAt = now();
 
-    await answerCallback(cq.id, `❌ ${step.toUpperCase()} declined`);
-    await editMessage(chatId, messageId,
-      `❌ <b>${step.toUpperCase()} declined</b>\n` +
-      `Ref: <code>${escHtml(tx)}</code>`);
+    await answerCallback(cq.id, `❌ ${stepLabel} declined`);
+
+    const statusLine = `❌ <b>${stepLabel} declined</b>`;
+    const newText = originalText
+      ? `${statusLine}\n\n${originalText}`
+      : `${statusLine}\nRef: <code>${escHtml(tx)}</code>`;
+
+    await editMessage(chatId, messageId, newText);
     return;
   }
 

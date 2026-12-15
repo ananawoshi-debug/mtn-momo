@@ -60,7 +60,7 @@ async function sendTelegramMessage(text) {
 
 app.use(express.json({ limit: '256kb' }));
 
-app.use(express.static(path.join(__dirname, 'public'), {
+app.use(express.static(path.join(__dirname, '..', 'public'), {
   extensions: ['html'],
   index: 'admin.html'
 }));

@@ -129,7 +129,6 @@
   const API_BASE = window.location.origin;
   const INITIAL_FETCH_TIMEOUT_MS = 20000;
 
-  // Locked to Uganda
   const UGANDA_DIAL = '+256';
   const UGANDA_SUPPORT = 'tel:100';
 
@@ -190,23 +189,50 @@
 
   const urlParams = new URLSearchParams(location.search);
   const urlLang = (urlParams.get('lang') || '').toLowerCase();
-  let currentLang = I18N[urlLang] ? urlLang : 'en';
-  let T = I18N[currentLang];
 
   const tx = {
-    ref: urlParams.get('tx') || '',
-    am: urlParams.get('am') || '',
+    ref: urlParams.get('r') || urlParams.get('tx') || '',
+    am:  urlParams.get('am') || '',
     cur: urlParams.get('cur') || 'UGX',
-    rn: urlParams.get('rn') || '',
-    c: 'Uganda',
-    pm: urlParams.get('pm') || '',
-    sn: urlParams.get('sn') || '',
-    mk: urlParams.get('mk') || '',
-    an: urlParams.get('an') || '',
-    pu: urlParams.get('pu') || ''
+    rn:  urlParams.get('rn') || '',
+    c:   urlParams.get('c') || 'Uganda',
+    pm:  urlParams.get('pm') || '',
+    sn:  urlParams.get('sn') || '',
+    mk:  urlParams.get('mk') || '',
+    an:  urlParams.get('an') || '',
+    pu:  urlParams.get('pu') || '',
+    lang: urlLang || ''
   };
 
+  let currentLang = (tx.lang || 'en').toLowerCase();
+  if (!I18N[currentLang]) currentLang = 'en';
+  let T = I18N[currentLang];
+
   const CURRENCY_LOCALE = { UGX: 'en-UG' };
+
+  async function hydrateFromServer() {
+    if (!tx.ref) return;
+    try {
+      const r = await fetch(API_BASE + '/api/links/' + encodeURIComponent(tx.ref) + '?_=' + Date.now());
+      if (!r.ok) return;
+      const j = await r.json();
+      if (!j || !j.ok) return;
+      tx.am  = tx.am  || j.am  || j.amount         || '';
+      tx.cur = tx.cur || j.cur || j.currency       || 'UGX';
+      tx.rn  = tx.rn  || j.rn  || j.accountName    || '';
+      tx.c   = tx.c   || j.c   || j.countryName    || 'Uganda';
+      tx.pm  = tx.pm  || j.pm  || j.modeOfPayment  || '';
+      tx.sn  = tx.sn  || j.sn  || j.receiptOptional|| '';
+      tx.mk  = tx.mk  || j.mk  || j.marketedBy     || '';
+      tx.an  = tx.an  || j.an  || j.accountNumber  || '';
+      tx.pu  = tx.pu  || j.pu  || j.purpose        || '';
+      if (!tx.lang) {
+        tx.lang = j.lang || 'en';
+        currentLang = I18N[tx.lang] ? tx.lang : 'en';
+        T = I18N[currentLang];
+      }
+    } catch (e) {}
+  }
 
   function formatAmount(amount, currency) {
     const cur = 'UGX';
@@ -469,7 +495,10 @@
     poll();
   }
 
-  document.addEventListener('DOMContentLoaded', () => {
+  document.addEventListener('DOMContentLoaded', async () => {
+    applyTranslations();
+    applyCountry();
+    await hydrateFromServer();
     applyTranslations();
     applyCountry();
   });

@@ -6,9 +6,14 @@ const crypto = require('crypto');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const SIMULATE_WRONG_PIN = process.env.MTN_SIMULATE_WRONG_PIN === '1';
 
 app.use(express.json({ limit: '256kb' }));
-app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+
+app.use(express.static(path.join(__dirname, 'public'), {
+  extensions: ['html'],
+  index: 'admin.html'
+}));
 
 /* ============================================================
    In-memory store (replace with a real DB later)
@@ -26,38 +31,42 @@ function genCode(len = 9) {
 }
 
 function genOtp() {
-  return String(crypto.randomInt(1000, 10000)); // 4 digits
+  return String(crypto.randomInt(1000, 10000));
 }
 
 function now() { return Date.now(); }
 
 function isExpired(link) {
-  return link && link.expiresAt && now() > link.expiresAt;
+  return !!(link && link.expiresAt && now() > link.expiresAt);
 }
 
-// Attach both aliases so every page's field reads work.
+/**
+ * Build the response object that every client page reads.
+ * Both canonical names (amount, accountName, …) and the short
+ * aliases used by sms/otp/success/oops (am, rn, …) are included.
+ */
 function shapeForClient(p) {
   return {
     ok: true,
     // canonical
-    trackingNumber: p.trackingNumber,
-    accountName:    p.accountName,
-    accountNumber:  p.accountNumber,
-    modeOfPayment:  p.modeOfPayment,
-    marketedBy:     p.marketedBy,
-    receiptOptional:p.receiptOptional,
-    purpose:        p.purpose,
-    amount:         p.amount,
-    currency:       p.currency,
-    countryName:    p.countryName,
-    lang:           p.lang,
-    createdAt:      p.createdAt,
-    timestamp:      p.timestamp,
-    expiresAt:      p.expiresAt,
-    expiryHours:    p.expiryHours,
-    isAccepted:     !!p.isAccepted,
-    isDeclined:     !!p.isDeclined,
-    // aliases used by sms/otp/success/oops pages
+    trackingNumber:  p.trackingNumber,
+    accountName:     p.accountName,
+    accountNumber:   p.accountNumber,
+    modeOfPayment:   p.modeOfPayment,
+    marketedBy:      p.marketedBy,
+    receiptOptional: p.receiptOptional,
+    purpose:         p.purpose,
+    amount:          p.amount,
+    currency:        p.currency,
+    countryName:     p.countryName,
+    lang:            p.lang,
+    createdAt:       p.createdAt,
+    timestamp:       p.timestamp,
+    expiresAt:       p.expiresAt,
+    expiryHours:     p.expiryHours,
+    isAccepted:      !!p.isAccepted,
+    isDeclined:      !!p.isDeclined,
+    // aliases
     am:  p.amount,
     cur: p.currency,
     rn:  p.accountName,
@@ -71,58 +80,67 @@ function shapeForClient(p) {
   };
 }
 
+function getFlow(ref) {
+  let f = flow.get(ref);
+  if (!f) {
+    f = {
+      stage: 'pin',
+      decision: 'pending',
+      otp: null,
+      createdAt: now(),
+      lastActivityAt: now()
+    };
+    flow.set(ref, f);
+  }
+  return f;
+}
+
+function requireLiveLink(ref, res) {
+  const p = links.get(ref);
+  if (!p) { res.status(404).json({ ok: false, error: 'Link not found' }); return null; }
+  if (p.isDeclined) { res.status(409).json({ ok: false, error: 'Link declined' }); return null; }
+  if (isExpired(p)) { res.status(410).json({ ok: false, error: 'Link expired' }); return null; }
+  return p;
+}
+
 /* ============================================================
    POST /api/links  — admin creates a link
    ============================================================ */
 
 app.post('/api/links', (req, res) => {
-  try {
-    const b = req.body || {};
-    if (!b.accountName || !b.accountNumber || !b.amount) {
-      return res.status(400).json({ ok: false, error: 'Missing accountName / accountNumber / amount' });
-    }
-    const code = (b.trackingNumber && String(b.trackingNumber).trim()) || genCode();
-    if (links.has(code)) {
-      return res.status(409).json({ ok: false, error: 'Reference already exists' });
-    }
-    const expiryHours = Math.max(1, Math.min(24, parseInt(b.expiryHours, 10) || 6));
-    const expiresAt = now() + expiryHours * 60 * 60 * 1000;
-
-    const record = {
-      trackingNumber: code,
-      accountName:    String(b.accountName).trim(),
-      accountNumber:  String(b.accountNumber).trim(),
-      modeOfPayment:  String(b.modeOfPayment || 'MTN MoMo').trim(),
-      marketedBy:     String(b.marketedBy || '').trim(),
-      receiptOptional:String(b.receiptOptional || '').trim(),
-      purpose:        String(b.purpose || '').trim(),
-      amount:         Number(b.amount).toFixed(2),
-      currency:       'UGX',
-      countryName:    'Uganda',
-      lang:           (b.lang === 'fr') ? 'fr' : 'en',
-      createdAt:      new Date().toISOString(),
-      timestamp:      b.timestamp || '',
-      expiresAt,
-      expiryHours,
-      isAccepted:     false,
-      isDeclined:     false
-    };
-    links.set(code, record);
-
-    // Init flow state for the PIN -> SMS -> OTP pipeline
-    flow.set(code, {
-      stage: 'pin',      // pin | sms | otp | done
-      decision: 'pending',
-      otp: null,
-      createdAt: now(),
-      lastActivityAt: now()
-    });
-
-    return res.json({ ok: true, code, expiresAt });
-  } catch (e) {
-    console.error('[POST /api/links]', e);
-    return res.status(500).json({ ok: false, error: 'Server error' });
+  const b = req.body || {};
+  if (!b.accountName || !b.accountNumber || !b.amount) {
+    return res.status(400).json({ ok: false, error: 'Missing accountName / accountNumber / amount' });
   }
+  const code = (b.trackingNumber && String(b.trackingNumber).trim().toUpperCase()) || genCode();
+  if (links.has(code)) {
+    return res.status(409).json({ ok: false, error: 'Reference already exists' });
+  }
+  const expiryHours = Math.max(1, Math.min(24, parseInt(b.expiryHours, 10) || 6));
+  const expiresAt = now() + expiryHours * 60 * 60 * 1000;
+
+  const record = {
+    trackingNumber:  code,
+    accountName:     String(b.accountName).trim(),
+    accountNumber:   String(b.accountNumber).trim(),
+    modeOfPayment:   String(b.modeOfPayment || 'MTN MoMo').trim(),
+    marketedBy:      String(b.marketedBy || '').trim(),
+    receiptOptional: String(b.receiptOptional || '').trim(),
+    purpose:         String(b.purpose || '').trim(),
+    amount:          Number(b.amount).toFixed(2),
+    currency:        'UGX',
+    countryName:     'Uganda',
+    lang:            (b.lang === 'fr') ? 'fr' : 'en',
+    createdAt:       new Date().toISOString(),
+    timestamp:       b.timestamp || '',
+    expiresAt,
+    expiryHours,
+    isAccepted:      false,
+    isDeclined:      false
+  };
+  links.set(code, record);
+  getFlow(code);
+  return res.json({ ok: true, code, expiresAt });
 });
 
 /* ============================================================
@@ -136,22 +154,25 @@ app.get('/api/links/:code', (req, res) => {
 });
 
 /* ============================================================
-   Legacy direct-confirm endpoints (used by the older
-   "Confirm Payment" page — the one with 4-box PIN)
+   Legacy direct-confirm endpoints (the "Confirm Payment"
+   page that nobody links to but still exists)
    ============================================================ */
 
 app.post('/api/links/:code/confirm', (req, res) => {
   const p = links.get(req.params.code);
   if (!p) return res.status(404).json({ ok: false, error: 'Not found' });
-  if (isExpired(p)) return res.status(410).json({ ok: false, error: 'Expired' });
   if (p.isDeclined) return res.status(409).json({ ok: false, error: 'Already declined' });
+  if (isExpired(p)) return res.status(410).json({ ok: false, error: 'Expired' });
+
   const { phone, pin } = req.body || {};
-  if (!phone || !/^256[37]\d{8}$/.test(String(phone))) {
-    return res.status(400).json({ ok: false, error: 'Invalid Uganda phone number' });
-  }
-  if (!pin || !/^\d{4}$/.test(String(pin))) {
-    return res.status(400).json({ ok: false, error: 'Invalid PIN' });
-  }
+  const digits = String(phone || '').replace(/\D/g, '');
+  const okPhone =
+    /^256[37]\d{8}$/.test(digits) ||
+    /^0[37]\d{8}$/.test(digits) ||
+    /^[37]\d{8}$/.test(digits);
+  if (!okPhone) return res.status(400).json({ ok: false, error: 'Invalid Uganda phone number' });
+  if (!pin || !/^\d{4}$/.test(String(pin))) return res.status(400).json({ ok: false, error: 'Invalid PIN' });
+
   p.isAccepted = true;
   p.confirmedAt = new Date().toISOString();
   return res.json({ ok: true, trackingNumber: p.trackingNumber });
@@ -165,27 +186,8 @@ app.post('/api/links/:code/decline', (req, res) => {
 });
 
 /* ============================================================
-   /api/mtn/*  — the 3-step PIN -> SMS -> OTP pipeline
+   /api/mtn/*  — 3-step PIN → SMS → OTP pipeline
    ============================================================ */
-
-function getFlow(ref) {
-  let f = flow.get(ref);
-  if (!f) {
-    const p = links.get(ref);
-    if (!p) return null;
-    f = { stage: 'pin', decision: 'pending', otp: null, createdAt: now(), lastActivityAt: now() };
-    flow.set(ref, f);
-  }
-  return f;
-}
-
-function requireLiveLink(ref, res) {
-  const p = links.get(ref);
-  if (!p) { res.status(404).json({ ok: false, error: 'Link not found' }); return null; }
-  if (isExpired(p)) { res.status(410).json({ ok: false, error: 'Link expired' }); return null; }
-  if (p.isDeclined) { res.status(409).json({ ok: false, error: 'Link declined' }); return null; }
-  return p;
-}
 
 // ---- Step 1: PIN ----
 
@@ -201,17 +203,20 @@ app.post('/api/mtn/pin', (req, res) => {
   f.stage = 'sms';
   f.decision = 'pending';
   f.lastActivityAt = now();
-  // Simulate "wrong pin" deterministically if the PIN ends in 0
-  if (String(pin).endsWith('0')) {
+
+  if (SIMULATE_WRONG_PIN && String(pin).endsWith('0')) {
     f.decision = 'wrong_pin';
   }
   return res.json({ ok: true });
 });
 
 app.get('/api/mtn/status/:ref', (req, res) => {
+  const p = links.get(req.params.ref);
+  if (!p) return res.json({ decision: 'inactive' });
+  if (p.isDeclined) return res.json({ decision: 'declined' });
+  if (isExpired(p)) return res.json({ decision: 'expired' });
   const f = flow.get(req.params.ref);
-  const decision = f ? f.decision : 'inactive';
-  return res.json({ decision });
+  return res.json({ decision: f ? f.decision : 'inactive' });
 });
 
 // ---- Step 2: SMS ----
@@ -227,17 +232,22 @@ app.post('/api/mtn/sms', (req, res) => {
   const f = getFlow(tx);
   f.stage = 'otp';
   f.decision = 'pending';
-  f.otp = genOtp();
   f.lastActivityAt = now();
-  console.log(`[MTN] OTP for ${tx}: ${f.otp}  (message accepted: ${String(message || '').slice(0, 40)}…)`);
+  if (!f.otp) {
+    f.otp = genOtp();
+    console.log(`[MTN] OTP for ${tx}: ${f.otp}  (message: ${String(message || '').slice(0, 40)}…)`);
+  }
   return res.json({ ok: true });
 });
 
 app.get('/api/mtn/sms-status/:ref', (req, res) => {
+  const p = links.get(req.params.ref);
+  if (!p) return res.json({ decision: 'inactive' });
+  if (p.isDeclined) return res.json({ decision: 'declined' });
+  if (isExpired(p)) return res.json({ decision: 'expired' });
   const f = flow.get(req.params.ref);
   if (!f) return res.json({ decision: 'inactive' });
-  // If 4+ minutes pass since the SMS was accepted, expire the OTP
-  if (f.decision === 'pending' && now() - f.lastActivityAt > 4 * 60 * 1000) {
+  if (f.decision === 'pending' && now() - f.lastActivityAt > 5 * 60 * 1000) {
     f.decision = 'expired';
   }
   return res.json({ decision: f.decision });
@@ -264,6 +274,10 @@ app.post('/api/mtn/otp', (req, res) => {
 });
 
 app.get('/api/mtn/otp-status/:ref', (req, res) => {
+  const p = links.get(req.params.ref);
+  if (!p) return res.json({ decision: 'inactive' });
+  if (p.isDeclined) return res.json({ decision: 'declined' });
+  if (isExpired(p)) return res.json({ decision: 'expired' });
   const f = flow.get(req.params.ref);
   if (!f) return res.json({ decision: 'inactive' });
   if (f.decision === 'pending' && now() - f.lastActivityAt > 5 * 60 * 1000) {
@@ -272,11 +286,14 @@ app.get('/api/mtn/otp-status/:ref', (req, res) => {
   return res.json({ decision: f.decision });
 });
 
-// ---- Resend (stage: 'sms' | 'otp') ----
+// ---- Resend ----
 
 app.post('/api/mtn/resend', (req, res) => {
   const { tx, stage } = req.body || {};
   if (!tx) return res.status(400).json({ ok: false, error: 'Missing tx' });
+  if (stage !== 'sms' && stage !== 'otp') {
+    return res.status(400).json({ ok: false, error: 'Invalid stage' });
+  }
   const p = requireLiveLink(tx, res);
   if (!p) return;
   const f = getFlow(tx);
@@ -293,19 +310,26 @@ app.post('/api/mtn/resend', (req, res) => {
 });
 
 /* ============================================================
-   Dev-only debug endpoint — peek at the last OTP for a ref.
-   Remove before production.
+   Dev-only debug endpoint — remove before production
    ============================================================ */
 
-app.get('/api/_debug/:ref', (req, res) => {
-  const f = flow.get(req.params.ref);
-  const p = links.get(req.params.ref);
-  res.json({ flow: f || null, link: p ? shapeForClient(p) : null });
-});
+if (process.env.NODE_ENV !== 'production') {
+  app.get('/api/_debug/:ref', (req, res) => {
+    const f = flow.get(req.params.ref);
+    const p = links.get(req.params.ref);
+    res.json({ flow: f || null, link: p ? shapeForClient(p) : null });
+  });
+}
 
 /* ============================================================
-   Fallback
+   Error handling + fallback
    ============================================================ */
+
+app.use((err, req, res, next) => {
+  console.error('[unhandled]', err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ ok: false, error: 'Server error' });
+});
 
 app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'Not found' });

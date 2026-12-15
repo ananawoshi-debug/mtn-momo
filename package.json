@@ -1,0 +1,16 @@
+{
+  "name": "mtn-momo-ug",
+  "version": "1.0.0",
+  "description": "MTN MoMo Uganda payment link server",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

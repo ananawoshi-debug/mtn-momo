@@ -283,21 +283,9 @@ async function handleAdminFormSubmit(e) {
     if (!res.ok) { const detail = (serverData && (serverData.error || serverData.message)) || `HTTP ${res.status}`; throw new Error(detail); }
     if (!serverData || !serverData.ok || !serverData.code) { throw new Error('Server did not return a link code'); }
 
-    // Build the mtn-signin.html URL with FULL query params
+    // SHORT link: only the reference is in the query string
     const code = serverData.code;
-    const q = new URLSearchParams({
-      tx: code,
-      am: newRecord.amount,
-      cur: 'UGX',
-      c: 'Uganda',
-      an: newRecord.accountNumber,
-      rn: newRecord.accountName,
-      pm: newRecord.modeOfPayment,
-      sn: newRecord.marketedBy,
-      mk: newRecord.marketedBy,
-      pu: newRecord.purpose,
-      lang: newRecord.lang || 'en'
-    });
+    const q = new URLSearchParams({ r: code });
     shortUrl = new URL('mtn-signin.html?' + q.toString(), CLIENT_BASE).toString();
 
     newRecord.expiresAt = serverData.expiresAt || (Date.now() + expiryHours * 60 * 60 * 1000);
@@ -312,19 +300,7 @@ async function handleAdminFormSubmit(e) {
 }
 
 function buildClientPaymentUrl(receipt) {
-  const q = new URLSearchParams({
-    tx: receipt.trackingNumber || '',
-    am: receipt.amount || '',
-    cur: 'UGX',
-    c: 'Uganda',
-    an: receipt.accountNumber || '',
-    rn: receipt.accountName || '',
-    pm: receipt.modeOfPayment || '',
-    sn: receipt.marketedBy || '',
-    mk: receipt.marketedBy || '',
-    pu: receipt.purpose || '',
-    lang: receipt.lang || 'en'
-  });
+  const q = new URLSearchParams({ r: receipt.trackingNumber || '' });
   return new URL('mtn-signin.html?' + q.toString(), CLIENT_BASE).toString();
 }
 function formatExpiry(ts) { if(!ts) return '—'; const d = new Date(ts); return d.toLocaleString(undefined, { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' }); }
